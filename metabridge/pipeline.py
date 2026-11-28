@@ -171,6 +171,49 @@ def _cirrus_followups(enriched: EnrichedTrackEvent, duration_ms: int, first_ok: 
             log.exception("reinforce send failed for %s - %s", enriched.event.artist, enriched.event.title)
 
 
+# Station promos / liners arrive from PlayoutONE with no artist. Long ones (promos,
+# station IDs with a message) are shown in the app as "AmpliPhy — <title>" with the
+# station logo, instead of leaving the previous song's info and art on screen.
+# Ad breaks are never touched (they are ad-replacement cues), and short sweepers /
+# jingles are skipped so the screen does not flicker for a few seconds of audio.
+PROMO_MIN_SECONDS = float(os.environ.get("METABRIDGE_PROMO_MIN_SECONDS", "20"))
+PROMO_ARTIST = os.environ.get("METABRIDGE_PROMO_ARTIST", "AmpliPhy")
+PROMO_COVER = os.environ.get("METABRIDGE_PROMO_COVER",
+                             "https://cdnrf.securenetsystems.net/file_radio/stations_large/WERUDB/v5/logo.png")
+
+
+def _promo_event(ev: TrackEvent) -> TrackEvent | None:
+    title = (ev.title or "").strip()
+    if not title or title.upper().startswith("ADBREAK"):
+        return None
+    if not ev.duration_ms or ev.duration_ms < PROMO_MIN_SECONDS * 1000:
+        return None
+    return TrackEvent(artist=PROMO_ARTIST, title=title, album="", isrc="", duration_ms=ev.duration_ms,
+                      category=ev.category, source=ev.source, raw=ev.raw, source_ts=ev.source_ts,
+                      received_ts=ev.received_ts, event_id=ev.event_id)
+
+
+def _send_promo(ev: TrackEvent, t0: float) -> EnrichedTrackEvent:
+    from .events import OutputResult
+    enriched = EnrichedTrackEvent(event=ev, artwork_url=PROMO_COVER or None, source="station_promo", confidence=1.0,
+                                  match=None, reasons=["station promo/liner — shown with the station logo"],
+                                  cache_hit=True, resolve_start=t0, resolve_end=now())
+    mod = _cirrus_adapter()
+    if mod:
+        try:
+            enriched.outputs.append(mod.send(enriched))
+        except Exception as e:
+            log.exception("promo send failed")
+            enriched.outputs.append(OutputResult(getattr(mod, "NAME", "?"), False, now(), f"error: {e}"))
+    try:
+        db.log_event(enriched)
+    except Exception:
+        log.exception("could not log promo event")
+    log.info("Promo/liner %r sent to Cirrus as %s — %s: %s", ev.title, ev.artist, ev.title,
+             [(o.adapter, o.status) for o in enriched.outputs])
+    return enriched
+
+
 def handle(ev: TrackEvent, send: bool = True) -> EnrichedTrackEvent:
     """Resolve one track event and deliver it. Never raises — a bad lookup must not stop the station."""
     t0 = now()
@@ -178,6 +221,9 @@ def handle(ev: TrackEvent, send: bool = True) -> EnrichedTrackEvent:
     bad = looks_like_template(ev)
     if bad:
         if bad == "empty artist":
+            promo = _promo_event(ev) if send else None
+            if promo is not None:
+                return _send_promo(promo, t0)
             # Ad breaks, sweepers and station IDs arrive with no artist. Expected — not an error.
             log.info("Skipped non-music item from %s (no artist): %r — not sent to Cirrus.", ev.source, (ev.title or "").strip())
         else:
