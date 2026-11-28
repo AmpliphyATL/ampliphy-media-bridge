@@ -49,26 +49,71 @@ COVER_MAXLEN = int(os.environ.get("METABRIDGE_CIRRUS_COVER_MAXLEN", "128"))
 _APPLE_THUMB = re.compile(r"^https://is\d(?:-ssl)?\.mzstatic\.com/image/thumb/(.+?)/\d+x\d+[a-z]*\.(?:jpg|jpeg|png|webp)$", re.I)
 
 
-def fit_cover(url: str, alternates: list | None = None, maxlen: int = COVER_MAXLEN) -> tuple[str | None, str]:
-    """Return (url_to_send, note). Never send a URL Cirrus would truncate."""
+_COVER_OK: dict = {}   # url -> (works: bool, checked_at)
+_COVER_TTL = float(os.environ.get("METABRIDGE_COVER_CHECK_TTL", "86400"))
+
+
+def cover_works(url: str) -> bool:
+    """True when the image URL actually loads (HTTP 200 + image). Cached per URL for a day,
+    so a song that repeats costs nothing. Network trouble counts as 'works' (never drop a
+    good cover because our own connection hiccuped); a definite 4xx/5xx or non-image counts as broken."""
+    if not url:
+        return False
+    hit = _COVER_OK.get(url)
+    if hit and time.time() - hit[1] < _COVER_TTL:
+        return hit[0]
+    ok = True
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "AmpliPhy-MetaBridge/0.4", "Range": "bytes=0-1023"})
+        with urllib.request.urlopen(req, timeout=4) as r:
+            ctype = (r.headers.get("Content-Type") or "").lower()
+            ok = r.status in (200, 206) and (ctype.startswith("image/") or ctype == "")
+    except urllib.error.HTTPError:
+        ok = False
+    except Exception:
+        ok = True
+    _COVER_OK[url] = (ok, time.time())
+    if len(_COVER_OK) > 5000:
+        for k in list(_COVER_OK)[:2500]:
+            _COVER_OK.pop(k, None)
+    return ok
+
+
+def _short_variants(url: str, maxlen: int) -> list:
+    """Shorter forms of the SAME image that Cirrus can store without truncating it."""
+    m = _APPLE_THUMB.match(url)
+    if not m:
+        return []
+    base = f"https://is1-ssl.mzstatic.com/image/thumb/{m.group(1)}/"
+    return [base + size for size in ("600x600bb.jpg", "600x600.jpg", "600x0w.jpg") if len(base + size) <= maxlen]
+
+
+def fit_cover(url: str, alternates: list | None = None, maxlen: int = COVER_MAXLEN, check: bool = True) -> tuple[str | None, str]:
+    """Return (url_to_send, note). Never send a URL Cirrus would truncate, and never send
+    one that does not load (a broken link shows listeners a torn-image icon; with no cover,
+    Cirrus falls back to its own artwork matching)."""
     if not url:
         return None, "none"
+    candidates = []
     if len(url) <= maxlen:
-        return url, "as-is"
-    m = _APPLE_THUMB.match(url)
-    if m:
-        path = m.group(1)
-        if path.lower().endswith((".jpg", ".jpeg", ".png")):
-            alt = f"https://a1.mzstatic.com/us/r1000/0/{path}"   # Apple's original-file route, same image
-            if len(alt) <= maxlen:
-                return alt, "apple-original"
+        candidates.append((url, "as-is"))
+    candidates += [(v, "shortened") for v in _short_variants(url, maxlen)]
     for a in alternates or []:
-        if a and len(a) <= maxlen:
-            return a, "alternate-provider"
-        fa, _ = fit_cover(a, None, maxlen) if a and _APPLE_THUMB.match(a) else (None, "")
-        if fa:
-            return fa, "alternate-apple-original"
-    return None, f"omitted: {len(url)} chars > {maxlen} (Cirrus would truncate it)"
+        if not a:
+            continue
+        if len(a) <= maxlen:
+            candidates.append((a, "alternate-provider"))
+        candidates += [(v, "alternate-shortened") for v in _short_variants(a, maxlen)]
+    seen = set()
+    for cand, note in candidates:
+        if cand in seen:
+            continue
+        seen.add(cand)
+        if not check or cover_works(cand):
+            return cand, note
+    return None, f"omitted: no loadable cover under {maxlen} chars"
+
+
 DEFAULT_URL = "https://streamdb9.securenetsystems.net/dx/media_info_update_v2.cfm"
 TIMEOUT = float(os.environ.get("METABRIDGE_OUTPUT_TIMEOUT", "6"))
 log = logging.getLogger("metabridge.cirrus")
