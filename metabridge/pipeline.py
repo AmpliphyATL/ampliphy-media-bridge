@@ -92,8 +92,12 @@ def _cirrus_watchdog(enriched: EnrichedTrackEvent, duration_ms: int):
             state["last"] = "unreachable"
         else:
             wrong_song = not (_same_text(st["title"], ev.title) and _same_text(st["artist"], ev.artist))
-            wrong_cover = bool(enriched.artwork_url) and st["cover"] and not _same_text(st["cover"], enriched.artwork_url) \
-                          and st["cover"].split("?")[0] != (enriched.artwork_url or "").split("?")[0]
+            # Compare with the cover we actually SENT (it may be a shortened form of the
+            # resolved URL); comparing with the long original made every check look
+            # "overwritten" and re-posted the same song over and over.
+            sent_cover, _ = sc.fit_cover(enriched.artwork_url or "", getattr(enriched, "alt_artwork_urls", []))
+            wrong_cover = bool(sent_cover) and bool(st["cover"]) \
+                          and st["cover"].split("?")[0] != sent_cover.split("?")[0]
             if wrong_song or wrong_cover:
                 state["last"] = "overwritten"
                 mod = _cirrus_adapter()
