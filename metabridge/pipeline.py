@@ -53,13 +53,20 @@ def looks_like_template(ev: TrackEvent) -> str | None:
 # few seconds after the song starts, so a single post at second 0 can be overwritten.
 # MetaBridge therefore re-posts the same package at these offsets (seconds after the
 # song started) so its artwork has the last word. No station-side configuration needed.
-REINFORCE_AT = [float(x) for x in os.environ.get("METABRIDGE_CIRRUS_REINFORCE_AT", "15,45").split(",") if x.strip()]
+REINFORCE_AT = [float(x) for x in os.environ.get("METABRIDGE_CIRRUS_REINFORCE_AT", "5,15,45").split(",") if x.strip()]
 
 
 # What Cirrus actually displayed vs. what MetaBridge sent, per event (shown on the Monitor tab).
 WATCH_EVERY = float(os.environ.get("METABRIDGE_CIRRUS_WATCH_SECONDS", "8"))
 cirrus_watch: dict = {}   # event_id -> {"checks": n, "restored": n, "last": "ok"|"overwritten"|"unreachable"}
 _latest_event: dict = {"id": None}   # whatever PlayoutONE sent most recently, including ad breaks
+
+
+def _still_on_air(ev: TrackEvent) -> bool:
+    """True while this event is still the newest thing PlayoutONE has sent. Every
+    follow-up post checks this first, so an earlier song can never be re-posted over
+    the song that is actually playing (e.g. after a host paused the music to talk)."""
+    return _latest_event["id"] == ev.event_id
 
 
 def _same_text(a: str, b: str) -> bool:
@@ -101,7 +108,7 @@ def _cirrus_watchdog(enriched: EnrichedTrackEvent, duration_ms: int):
             if wrong_song or wrong_cover:
                 state["last"] = "overwritten"
                 mod = _cirrus_adapter()
-                if mod:
+                if mod and _still_on_air(ev):
                     try:
                         res = mod.send(enriched)
                         if res.ok:
@@ -139,6 +146,8 @@ def _cirrus_followups(enriched: EnrichedTrackEvent, duration_ms: int, first_ok: 
     while not ok and duration_ms >= 30000 and time.time() < deadline:
         time.sleep(20)
         attempt += 1
+        if not _still_on_air(enriched.event):
+            return
         try:
             mod = _cirrus_adapter()
             if not mod:
@@ -160,6 +169,8 @@ def _cirrus_followups(enriched: EnrichedTrackEvent, duration_ms: int, first_ok: 
         delay = at - time.time()
         if delay > 0:
             time.sleep(delay)
+        if not _still_on_air(enriched.event):
+            return
         try:
             mod = _cirrus_adapter()
             if not mod:
