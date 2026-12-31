@@ -14,7 +14,7 @@ from __future__ import annotations
 import importlib
 import os
 
-AVAILABLE = ["log", "webhook", "securenet_cirrus", "getmeradio"]
+AVAILABLE = ["log", "webhook", "securenet_cirrus", "getmeradio", "tunein"]
 
 
 def active_adapters() -> list:
@@ -29,4 +29,7 @@ def active_adapters() -> list:
     if "getmeradio" not in names and os.environ.get("METABRIDGE_GETMERADIO_TOKEN") \
             and os.environ.get("METABRIDGE_GETMERADIO_STATION_ID"):
         mods.append(importlib.import_module("metabridge.outputs.getmeradio"))
+    if "tunein" not in names and os.environ.get("METABRIDGE_TUNEIN_STATION_ID") \
+            and os.environ.get("METABRIDGE_TUNEIN_PARTNER_ID") and os.environ.get("METABRIDGE_TUNEIN_PARTNER_KEY"):
+        mods.append(importlib.import_module("metabridge.outputs.tunein"))
     return mods
