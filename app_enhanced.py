@@ -151,6 +151,9 @@ def load_settings() -> dict:
         "tcp_port": os.environ.get("METABRIDGE_TCP_PORT", "8766"),
         "gmr_station_id": os.environ.get("METABRIDGE_GETMERADIO_STATION_ID", ""),
         "gmr_token": os.environ.get("METABRIDGE_GETMERADIO_TOKEN", ""),
+        "ti_station_id": os.environ.get("METABRIDGE_TUNEIN_STATION_ID", ""),
+        "ti_partner_id": os.environ.get("METABRIDGE_TUNEIN_PARTNER_ID", ""),
+        "ti_partner_key": os.environ.get("METABRIDGE_TUNEIN_PARTNER_KEY", ""),
         "autostart": True,
     }
 
@@ -172,6 +175,12 @@ def load_settings() -> dict:
                 settings["gmr_station_id"] = file_data.get("gmr_station_id", "")
             if not os.environ.get("METABRIDGE_GETMERADIO_TOKEN"):
                 settings["gmr_token"] = secrets.reveal(file_data.get("gmr_token", ""))
+            if not os.environ.get("METABRIDGE_TUNEIN_STATION_ID"):
+                settings["ti_station_id"] = file_data.get("ti_station_id", "")
+            if not os.environ.get("METABRIDGE_TUNEIN_PARTNER_ID"):
+                settings["ti_partner_id"] = file_data.get("ti_partner_id", "")
+            if not os.environ.get("METABRIDGE_TUNEIN_PARTNER_KEY"):
+                settings["ti_partner_key"] = secrets.reveal(file_data.get("ti_partner_key", ""))
         except Exception as e:
             logging.getLogger("metabridge").warning(f"Could not load settings file: {e}")
 
@@ -184,6 +193,7 @@ def save_settings(settings: dict):
         on_disk = dict(settings)
         on_disk["cirrus_token"] = secrets.protect(settings.get("cirrus_token", ""))  # never plain text on disk
         on_disk["gmr_token"] = secrets.protect(settings.get("gmr_token", ""))
+        on_disk["ti_partner_key"] = secrets.protect(settings.get("ti_partner_key", ""))
         SETTINGS_FILE.write_text(json.dumps(on_disk, indent=2), encoding="utf-8")
         # Also update environment variables
         os.environ["METABRIDGE_CIRRUS_CALLSIGN"] = settings.get("cirrus_callsign", "")
@@ -192,6 +202,9 @@ def save_settings(settings: dict):
         os.environ["METABRIDGE_TCP_PORT"] = settings.get("tcp_port", "8766")
         os.environ["METABRIDGE_GETMERADIO_STATION_ID"] = settings.get("gmr_station_id", "")
         os.environ["METABRIDGE_GETMERADIO_TOKEN"] = settings.get("gmr_token", "")
+        os.environ["METABRIDGE_TUNEIN_STATION_ID"] = settings.get("ti_station_id", "")
+        os.environ["METABRIDGE_TUNEIN_PARTNER_ID"] = settings.get("ti_partner_id", "")
+        os.environ["METABRIDGE_TUNEIN_PARTNER_KEY"] = settings.get("ti_partner_key", "")
     except Exception as e:
         logging.getLogger("metabridge").error(f"Could not save settings: {e}")
 
@@ -206,6 +219,9 @@ def _apply_settings_to_env(settings: dict):
         ("METABRIDGE_TCP_PORT", "tcp_port"),
         ("METABRIDGE_GETMERADIO_STATION_ID", "gmr_station_id"),
         ("METABRIDGE_GETMERADIO_TOKEN", "gmr_token"),
+        ("METABRIDGE_TUNEIN_STATION_ID", "ti_station_id"),
+        ("METABRIDGE_TUNEIN_PARTNER_ID", "ti_partner_id"),
+        ("METABRIDGE_TUNEIN_PARTNER_KEY", "ti_partner_key"),
     ):
         if settings.get(key) and not os.environ.get(env_key):
             os.environ[env_key] = str(settings[key])
@@ -289,7 +305,8 @@ def api_get_settings():
 
 @app.post("/api/settings")
 def api_save_settings(callsign: str = Form(""), token: str = Form(""), outputs: str = Form(""), tcp_port: str = Form(""), autostart_on: str = Form(""),
-                      gmr_station_id: str = Form(""), gmr_token: str = Form("")):
+                      gmr_station_id: str = Form(""), gmr_token: str = Form(""),
+                      ti_station_id: str = Form(""), ti_partner_id: str = Form(""), ti_partner_key: str = Form("")):
     """Save settings from dashboard form."""
     s = load_settings()
     want_autostart = autostart_on == "1"
@@ -307,6 +324,12 @@ def api_save_settings(callsign: str = Form(""), token: str = Form(""), outputs: 
         s["gmr_station_id"] = gmr_station_id.strip()
     if gmr_token and gmr_token != "***":
         s["gmr_token"] = gmr_token.strip()
+    if ti_station_id:
+        s["ti_station_id"] = ti_station_id.strip()
+    if ti_partner_id:
+        s["ti_partner_id"] = ti_partner_id.strip()
+    if ti_partner_key and ti_partner_key != "***":
+        s["ti_partner_key"] = ti_partner_key.strip()
 
     save_settings(s)
     tcp_listener.start_if_configured()  # bring the listener up if it wasn't already
@@ -662,6 +685,22 @@ def dashboard(artist: str = "", title: str = "", album: str = "", tab: str = "mo
             </div>
         </div>
 
+        <h2 style="margin-top:28px">📡 TuneIn <span class="badge {'ok' if (settings.get('ti_station_id') and settings.get('ti_partner_id') and settings.get('ti_partner_key')) else 'warn'}">{'sending now playing' if (settings.get('ti_station_id') and settings.get('ti_partner_id') and settings.get('ti_partner_key')) else 'not set up'}</span></h2>
+        <div class="settings-grid">
+            <div class="form-group">
+                <label>Station ID<span class="note">Starts with "s", e.g. s123456 · same value PlayoutONE Monitor's TuneIn output uses</span></label>
+                <input type="text" id="ti_station_id" value="{e(settings.get('ti_station_id', ''))}" placeholder="e.g. s123456">
+            </div>
+            <div class="form-group">
+                <label>Partner ID<span class="note">From TuneIn (or copy from Monitor's TuneIn output)</span></label>
+                <input type="text" id="ti_partner_id" value="{e(settings.get('ti_partner_id', ''))}" placeholder="Partner ID">
+            </div>
+            <div class="form-group">
+                <label>Partner Key<span class="note">Stored encrypted · turn off Monitor's TuneIn output once this shows "sending"</span></label>
+                <input type="password" id="ti_partner_key" placeholder="{'Key saved - leave blank to keep it' if settings.get('ti_partner_key') else 'Paste your TuneIn partner key'}">
+            </div>
+        </div>
+
         <button class="success" onclick="saveSettings()">💾 Save Settings</button>
         <span id="save-status" style="margin-left:12px;font-size:12px;color:var(--muted-2)"></span>
 
@@ -685,13 +724,16 @@ def dashboard(artist: str = "", title: str = "", album: str = "", tab: str = "mo
         const autostart_on = document.getElementById('autostart_on').checked ? '1' : '0';
         const gmr_station_id = document.getElementById('gmr_station_id').value;
         const gmr_token = document.getElementById('gmr_token').value;
+        const ti_station_id = document.getElementById('ti_station_id').value;
+        const ti_partner_id = document.getElementById('ti_partner_id').value;
+        const ti_partner_key = document.getElementById('ti_partner_key').value;
         const status = document.getElementById('save-status');
 
         try {{
             const resp = await fetch('/api/settings', {{
                 method: 'POST',
                 headers: {{'Content-Type': 'application/x-www-form-urlencoded'}},
-                body: `callsign=${{encodeURIComponent(callsign)}}&token=${{encodeURIComponent(token)}}&outputs=${{encodeURIComponent(outputs)}}&tcp_port=${{encodeURIComponent(tcp_port)}}&autostart_on=${{autostart_on}}&gmr_station_id=${{encodeURIComponent(gmr_station_id)}}&gmr_token=${{encodeURIComponent(gmr_token)}}`
+                body: `callsign=${{encodeURIComponent(callsign)}}&token=${{encodeURIComponent(token)}}&outputs=${{encodeURIComponent(outputs)}}&tcp_port=${{encodeURIComponent(tcp_port)}}&autostart_on=${{autostart_on}}&gmr_station_id=${{encodeURIComponent(gmr_station_id)}}&gmr_token=${{encodeURIComponent(gmr_token)}}&ti_station_id=${{encodeURIComponent(ti_station_id)}}&ti_partner_id=${{encodeURIComponent(ti_partner_id)}}&ti_partner_key=${{encodeURIComponent(ti_partner_key)}}`
             }});
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const data = await resp.json();
