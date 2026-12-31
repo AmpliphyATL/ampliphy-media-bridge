@@ -235,6 +235,12 @@ def handle(ev: TrackEvent, send: bool = True) -> EnrichedTrackEvent:
             promo = _promo_event(ev) if send else None
             if promo is not None:
                 return _send_promo(promo, t0)
+            if send and (ev.title or "").strip().upper().startswith("ADBREAK"):
+                try:
+                    from .outputs import tunein
+                    tunein.send_commercial()
+                except Exception:
+                    log.exception("TuneIn commercial flag failed")
             # Ad breaks, sweepers and station IDs arrive with no artist. Expected — not an error.
             log.info("Skipped non-music item from %s (no artist): %r — not sent to Cirrus.", ev.source, (ev.title or "").strip())
         else:
